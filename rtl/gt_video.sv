@@ -231,23 +231,58 @@ module gt_video #(
 // the write side only). The writer fills the page that is not being scanned;
 // the reader walks the page that is.
 //
-// WHICH PAGE, ACROSS THE TWO DOMAINS. Only two single-bit levels cross, and
-// neither is a bus:
-//
+// WHICH PAGE, ACROSS THE TWO DOMAINS. Only one bit crosses:
+
 //   frame_tog   console domain, toggles once per console frame. It is the
 //               "a whole frame just landed" flag; the video domain syncs it
-//               through two flops and compares it with what it last consumed.
-//   wr_page     console domain, toggles at the same moment (the console's
-//               vsync = the start of its next frame). It is the page the
-//               console is filling RIGHT NOW, so the page that is complete --
-//               and the only one safe to scan -- is ~wr_page.
-//
-// So the flip is `rd_page <= ~wr_page_sync`, and it happens at a scanout frame
-// end only when frame_tog_sync says a new console frame arrived. Nothing is
-// torn: the page being scanned is never the page being written, and a flip is
-// always to a page whose last write was a whole console frame ago. wr_page
-// starts at 1 so that page 0, which the console has not filled yet, is the one
-// scanned out of reset.
+//               through two flops and compares it with what it last consumes.
+// `wr_page` alternates in the same console clock, but it is deliberately NOT
+// synchronized separately. The old code used `rd_page <= ~wr_s2`; frame_tog
+// and wr_page toggled together yet crossed through two independent two-flop
+// chains, so one could resolve a video clock before the other. On that clock
+// the reader selected the page the console had just started writing -- a
+// partial/previous frame of text or sprites, at random (the Pocket-only
+// flicker the console lockstep cannot see). The video domain now derives the
+// read page by toggling once per synchronized console frame. Both pages start
+// in the same relationship (wr_page = 1, rd_page = 0), and every frame flips
+// both once, so the page being scanned is never the page being written.
++//
++// The flip happens at a scanout frame end only when frame_tog_sync says a new
++// console frame arrived, so a normal flip is to a page whose last write was a
++// whole console frame ago. (The 60.18 Hz console and 60.00 Hz Pocket raster can
++// still let the console get one frame ahead occasionally; a two-page store has
++// no third page to absorb that. This change removes the separate-synchronizer
++// race, not that frame-conversion limit.)
+ // ---------------------------------------------------------------------------
+ logic [7:0] fb [0:32767];
+ 
+@@ -306,14 +312,12 @@ end
+ 
+ // video domain: the two cross-domain levels, and what has been consumed
+ logic rd_page   = 1'b0;
+-logic tog_s1 = 1'b0, tog_s2 = 1'b0, wr_s1 = 1'b0, wr_s2 = 1'b0;
++logic tog_s1 = 1'b0, tog_s2 = 1'b0;
+ logic tog_seen = 1'b0;
+ 
+ always_ff @(posedge clk_pix) begin
+     tog_s1 <= frame_tog;
+     tog_s2 <= tog_s1;
+-    wr_s1  <= wr_page;
+-    wr_s2  <= wr_s1;
+ end
+ 
+ wire new_console_frame = (tog_s2 != tog_seen);
+@@ -415,7 +419,9 @@ always_ff @(posedge clk_pix) begin
+     if (reset)
+         tog_seen <= 1'b0;
+     else if (ce && h_last && v_last && new_console_frame) begin
+-        rd_page  <= ~wr_s2;
++        // Do not use a separately synchronized wr_page here: it can disagree
++        // with frame_tog for one clk_pix and select the page being written.
++        rd_page  <= ~rd_page;
+         tog_seen <= tog_s2;
+     end
+ end
 // ---------------------------------------------------------------------------
 logic [7:0] fb [0:32767];
 

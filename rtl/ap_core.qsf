@@ -334,7 +334,7 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_ASYNCHRONOUS_SIGNAL_PIPELINING ON
 # failing setup path on the instruction-fetch address is exactly the
 # "silicon delivers the wrong word, sim is fine" class this project kept
 # chasing. Standard Fit runs the full timing-driven optimisation.
-set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
+set_global_assignment -name FITTER_EFFORT "AUTO FIT"
 set_global_assignment -name ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION ON
 
 # Enables Physical Synthesis to push performance limits

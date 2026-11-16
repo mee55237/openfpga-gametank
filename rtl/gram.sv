@@ -113,13 +113,32 @@ end
 // ~50 tile blits a frame, fell behind the raster and left stale pixels on the
 // page (reference core: 935 stall clocks in a frame; this one: 259,000).
 //
-// So a narrow blit now fetches only the 16-byte window that holds the row's
-// source column, plus the neighbouring window when the source crosses it
-// (GCARRY walks x linearly; W[7] walks it backwards). 128-wide blits, and
-// anything wider than the window, keep the original whole-half streaming
-// fill, which is what the prefetcher was built for. A byte the engine asks
-// for that no window covers still takes the demand-miss path, which now also
-// fetches a single window at the byte it wants instead of a whole row.
+//  So a blit now fetches only the window that holds the bytes it will read.
+//  A linear (GCARRY) run of any width uses its exact first..last beat window,
+//  including the 32x32 tiles that compose the Accursed Fiend title. A
+//  nibble-wrapped run has no known end outside its 16-byte cell, so only a
+//  <=16-wide run uses the window. Runs crossing the row's 128th column keep
+//  the original whole-half streaming fill. A byte no window covers still
+//  takes the demand-miss path, which fetches a single window at the byte it
+//  wants instead of a whole row.
+ // ---------------------------------------------------------------------------
+ wire [7:0]  blit_w  = (pW[6:0] == 8'd0) ? 8'd128 : {1'b0, pW[6:0]};
+ wire [7:0]  src_x0  = pW[7] ? ~pGX : pGX;     // first source column of a row
+@@ -149,7 +150,14 @@ wire [7:0]  run_last = run_lin ? (src_x0 + blit_w - 8'd1) : {src_x0[6:4], 4'hF};
+ wire [7:0]  win_first = run_lin ? src_x0 : cell_a;
+ wire [3:0]  win_lo   = win_first[6:3];
+ wire [3:0]  win_hi   = run_last[6:3];
+-wire        fill_narrow = (blit_w <= 8'd16) && (run_last <= 8'd127);
++/* A LINEAR RUN OF ANY WIDTH has a known start and end, so the whole-row
++ * window is exactly win_lo..win_hi -- even for the 32x32 tiles that compose
++ * the Accursed Fiend title. The old <=16 limit made every one of those fetch
++ * both 128-byte halves to consume 32 bytes, which is where the title screen's
++ * 58 M blitter-stall clocks came from. Only nibble-wrapped runs (no GCARRY)
++ * are limited to 16, because their next pixel may jump to another cell. */
++wire        fill_narrow = (run_last <= 8'd127) &&
++                          (run_lin || (blit_w <= 8'd16));
+ // ---------------------------------------------------------------------------
+ // Double row-buffer: 2 slots × 256 B (both gx-quadrant halves of one row)
 // ---------------------------------------------------------------------------
 wire [7:0]  blit_w  = (pW[6:0] == 8'd0) ? 8'd128 : {1'b0, pW[6:0]};
 wire [7:0]  src_x0  = pW[7] ? ~pGX : pGX;     // first source column of a row
