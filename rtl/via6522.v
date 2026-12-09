@@ -1,3 +1,17 @@
+//-----------------------------------------------------------------------------
+// Title      : VIA 6522
+//-----------------------------------------------------------------------------
+// Author     : Gideon Zweijtzer  <gideon.zweijtzer@gmail.com>
+//-----------------------------------------------------------------------------
+// Description: This module implements the 6522 VIA chip.
+//              A LOT OF REVERSE ENGINEERING has been done to make this module
+//              as accurate as it is now. Thanks to gyurco for ironing out some
+//              differences that were left unnoticed.
+//-----------------------------------------------------------------------------
+// License:     GPL 3.0 - Free to use, distribute and change to your own needs.
+//              Leaving a reference to the author will be highly appreciated.
+//-----------------------------------------------------------------------------
+
 module via6522 (
     input clock,
     input rising,
