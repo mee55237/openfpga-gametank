@@ -83,14 +83,12 @@ proc gt_group_size {pattern} {
 if {[gt_group_size {clk_74a}] > 0 &&
     [gt_group_size {clk_74b}] > 0 &&
     [gt_group_size {bridge_spiclk}] > 0 &&
-    [gt_group_size {*pll_console*}] > 0 &&
-    [gt_group_size {*pll_video*}] > 0} {
+    [gt_group_size {*pll_console*}] > 0} {
     set_clock_groups -asynchronous \
         -group [get_clocks -nowarn {clk_74a}] \
         -group [get_clocks -nowarn {clk_74b}] \
         -group [get_clocks -nowarn {bridge_spiclk}] \
-        -group [get_clocks -nowarn {*pll_console*}] \
-        -group [get_clocks -nowarn {*pll_video*}]
+        -group [get_clocks -nowarn {*pll_console*}]
 }
 
 derive_clock_uncertainty

@@ -1,60 +1,5 @@
-/*
- * verilog model of 65C02 CPU.
- *
- * Based on original 6502 "Arlet 6502 Core" by Arlet Ottens
- *
- * (C) Arlet Ottens, <arlet@c-scape.nl>
- *
- * Feel free to use this code in any project (commercial or not), as long as you
- * keep this message, and the copyright notice. This code is provided "as is",
- * without any warranties of any kind.
- *
- * Support for 65C02 instructions and addressing modes by David Banks and Ed Spittles
- *
- * (C) 2016 David Banks and Ed Spittles
- *
- * Feel free to use this code in any project (commercial or not), as long as you
- * keep this message, and the copyright notice. This code is provided "as is",
- * without any warranties of any kind.
- *
- */
-
-/*
- * Note that not all 6502 interface signals are supported (yet).  The goal
- * is to create an Acorn Atom model, and the Atom didn't use all signals on
- * the main board.
- *
- * The data bus is implemented as separate read/write buses. Combine them
- * on the output pads if external memory is required.
- */
-
-/*
- * Two things were needed to correctly implement 65C02 NOPs
- * 1. Ensure the microcode state machine uses an appropriate addressing mode for the opcode length
- * 2. Ensure there are no side-effects (e.g. register updates, memory stores, etc)
- *
- * If IMPLEMENT_NOPS is defined, the state machine is modified accordingly.
- */
-
-/*
- * GameTank MiSTer local modifications (recorded in docs/DEPENDENCIES.md):
- *   1. WAI ($CB) — W65C02S semantics: stall until IRQ or NMI; an IRQ with
- *      I=1 resumes execution at the next instruction without vectoring.
- *   2. STP ($DB) — halt until reset.
- *   3. IMPLEMENT_CORRECT_BCD_FLAGS enabled (W65C02S-accurate BCD N/Z).
- *   4. D flag cleared when an interrupt/BRK is taken (65C02 behavior;
- *      the NMOS 6502 leaves it unchanged).
- */
-
+// === cpu_65c02.v ===
 `define IMPLEMENT_NOPS
-
-/*
- * Two things were needed to correctly implement 65C02 BCD arithmentic
- * 1. The Z flag needs calculating over the BCD adjusted ALU output
- * 2. The N flag needs calculating over the BCD adjusted ALU output
- *
- * If IMPLEMENT_CORRECT_BCD_FLAGS is defined, this additional logic is added
- */
 
 `define IMPLEMENT_CORRECT_BCD_FLAGS
 
@@ -62,110 +7,75 @@ module cpu_65c02( clk, reset, AB, DI, DO, WE, IRQ, NMI, RDY, SYNC,
                   ss_we, ss_PC, ss_A, ss_X, ss_Y, ss_S, ss_P, ss_q,
                   ss_st_we, ss_st_in, ss_st );
 
-/*
- * Save-state ports (2026-10-24).
- *
- * The GameTank core's state engine restores a machine at an instruction
- * boundary with RDY held low, and it needs to write the register file: PC,
- * the four A/X/Y/S bytes, and the status register. `ss_we` is a single-cycle
- * strobe in the stopped machine and nothing else can be writing any of these
- * at the time (RDY is low for the whole transfer). This is the port set
- * Minicube64's copy of this core already carries (rtl/cpu_6502.sv:49-55);
- * the microcode state itself needs no save, because a state is only ever
- * taken at SYNC -- the first cycle of an instruction.
- */
+input clk;
+input reset;
+output reg [15:0] AB;
+input [7:0] DI;
+output [7:0] DO;
+output WE;
+input IRQ;
+input NMI;
+input RDY;
+output reg SYNC;
 
-input clk;              // CPU clock
-input reset;            // reset signal
-output reg [15:0] AB;   // address bus
-input [7:0] DI;         // data in, read bus
-output [7:0] DO;        // data out, write bus
-output WE;              // write enable
-input IRQ;              // interrupt request
-input NMI;              // non-maskable interrupt request
-input RDY;              // Ready signal. Pauses CPU when RDY=0
-output reg SYNC;        // AB is first cycle of the intruction
-
-input ss_we;            // save-state load strobe (machine stopped)
+input ss_we;
 input [15:0] ss_PC;
 input  [7:0] ss_A;
 input  [7:0] ss_X;
 input  [7:0] ss_Y;
 input  [7:0] ss_S;
 input  [7:0] ss_P;
-// The register file, for the save direction: {8'h0, P, S, Y, X, A, PC}.
-// One read port is all the engine needs -- it samples this at the stop.
+
 output [63:0] ss_q;
 
-/*
- * ... and the microcode, which is what makes a state exact wherever the
- * freeze happens: `state` names the cycle of the instruction that is in
- * flight, and IRHOLD/DIHOLD are the bytes that cycle had already fetched.
- * Restoring all three means the CPU resumes inside the same instruction it
- * was stopped in, so the engine does not have to wait for an instruction
- * boundary (and a load needs no reset).
- *
- *   [5:0] state   [6] IRHOLD_valid   [7] -   [15:8] IRHOLD
- *   [23:16] DIHOLD   [24] AZ2   [25] NMI_edge   [26] BRK_INT
- *
- * Bit 7 is deliberately left as a hole. The fields start at byte boundaries
- * and IRHOLD_valid sits below them, which is how the unpack reads them; the
- * pack used to omit the hole and so put every field one bit low, which a
- * round trip makes visible: sim/gt/tb_cpu_ss.cpp packs a word, feeds it back
- * through ss_st_in and requires the same bits out.
- */
 input        ss_st_we;
 input [63:0] ss_st_in;
 output [63:0] ss_st;
 
-/*
- * internal signals
- */
+reg  [15:0] PC /*verilator public_flat_rd*/;
+reg  [7:0] ABL;
+reg  [7:0] ABH;
+wire [7:0] ADD;
 
-reg  [15:0] PC /*verilator public_flat_rd*/;   // Program Counter
-reg  [7:0] ABL;         // Address Bus Register LSB
-reg  [7:0] ABH;         // Address Bus Register MSB
-wire [7:0] ADD;         // Adder Hold Register (registered in ALU)
+reg  [7:0] DIHOLD;
+reg  DIHOLD_valid;
+wire [7:0] DIMUX;
 
-reg  [7:0] DIHOLD;      // Hold for Data In
-reg  DIHOLD_valid;      //
-wire [7:0] DIMUX;       //
+reg  [7:0] IRHOLD;
+reg  IRHOLD_valid;
 
-reg  [7:0] IRHOLD;      // Hold for Instruction register
-reg  IRHOLD_valid;      // Valid instruction in IRHOLD
+reg  [7:0] AXYS[3:0];
 
-reg  [7:0] AXYS[3:0];   // A, X, Y and S register file
+reg  C = 0;
+reg  Z = 0;
+reg  I = 0;
+reg  D = 0;
+reg  V = 0;
+reg  N = 0;
+wire AZ;
+wire AZ1;
+reg  AZ2;
+wire AV;
+wire AN;
+wire AN1;
+wire HC;
 
-reg  C = 0;             // carry flag (init at zero to avoid X's in ALU sim)
-reg  Z = 0;             // zero flag
-reg  I = 0;             // interrupt flag
-reg  D = 0;             // decimal flag
-reg  V = 0;             // overflow flag
-reg  N = 0;             // negative flag
-wire AZ;                // ALU Zero flag
-wire AZ1;               // ALU Zero flag (BCD adjusted)
-reg  AZ2;               // ALU Second Zero flag, set using TSB/TRB semantics
-wire AV;                // ALU overflow flag
-wire AN;                // ALU negative flag
-wire AN1;               // ALU negative flag (BCD adjusted)
-wire HC;                // ALU half carry
-
-reg  [7:0] AI;          // ALU Input A
-reg  [7:0] BI;          // ALU Input B
-wire [7:0] DI;          // Data In
-wire [7:0] IR;          // Instruction register
-reg  [7:0] DO;          // Data Out
-wire [7:0] AO;          // ALU output after BCD adjustment
-reg  WE;                // Write Enable
-reg  CI;                // Carry In
-wire CO;                // Carry Out
+reg  [7:0] AI;
+reg  [7:0] BI;
+wire [7:0] DI;
+wire [7:0] IR;
+reg  [7:0] DO;
+wire [7:0] AO;
+reg  WE;
+reg  CI;
+wire CO;
 wire [7:0] PCH = PC[15:8];
 wire [7:0] PCL = PC[7:0];
 
-reg NMI_edge = 0;       // captured NMI edge
+reg NMI_edge = 0;
 
-reg [1:0] regsel;                       // Select A, X, Y or S register
-wire [7:0] regfile = AXYS[regsel];      // Selected register output
+reg [1:0] regsel;
+wire [7:0] regfile = AXYS[regsel];
 
 parameter
         SEL_A    = 2'd0,
@@ -173,85 +83,64 @@ parameter
         SEL_X    = 2'd2,
         SEL_Y    = 2'd3;
 
-/*
- * define some signals for watching in simulator output
- */
-
-
 `ifdef SIM
-wire [7:0]   A = AXYS[SEL_A];           // Accumulator
-wire [7:0]   X = AXYS[SEL_X];           // X register
-wire [7:0]   Y = AXYS[SEL_Y];           // Y register
-wire [7:0]   S = AXYS[SEL_S];           // Stack pointer
+wire [7:0]   A = AXYS[SEL_A];
+wire [7:0]   X = AXYS[SEL_X];
+wire [7:0]   Y = AXYS[SEL_Y];
+wire [7:0]   S = AXYS[SEL_S];
 `endif
 
 wire [7:0] P = { N, V, 2'b11, D, I, Z, C };
 
-/*
- * instruction decoder/sequencer
- */
-
 reg [5:0] state /*verilator public_flat_rd*/;
 
-/*
- * control signals
- */
+reg PC_inc;
+reg [15:0] PC_temp;
 
-reg PC_inc;             // Increment PC
-reg [15:0] PC_temp;     // intermediate value of PC
+reg [1:0] src_reg;
+reg [1:0] dst_reg;
 
-reg [1:0] src_reg;      // source register index
-reg [1:0] dst_reg;      // destination register index
+reg index_y;
+reg load_reg;
+reg inc;
+reg write_back;
+reg load_only;
+reg store;
+reg adc_sbc;
+reg compare;
+reg shift;
+reg rotate;
+reg backwards;
+reg cond_true;
+reg [3:0] cond_code;
+reg shift_right;
+reg alu_shift_right;
+reg [3:0] op;
+reg [3:0] alu_op;
+reg adc_bcd;
+reg adj_bcd;
 
-reg index_y;            // if set, then Y is index reg rather than X
-reg load_reg;           // loading a register (A, X, Y, S) in this instruction
-reg inc;                // increment
-reg write_back;         // set if memory is read/modified/written
-reg load_only;          // LDA/LDX/LDY instruction
-reg store;              // doing store (STA/STX/STY)
-reg adc_sbc;            // doing ADC/SBC
-reg compare;            // doing CMP/CPY/CPX
-reg shift;              // doing shift/rotate instruction
-reg rotate;             // doing rotate (no shift)
-reg backwards;          // backwards branch
-reg cond_true;          // branch condition is true
-reg [3:0] cond_code;    // condition code bits from instruction
-reg shift_right;        // Instruction ALU shift/rotate right
-reg alu_shift_right;    // Current cycle shift right enable
-reg [3:0] op;           // Main ALU operation for instruction
-reg [3:0] alu_op;       // Current cycle ALU operation
-reg adc_bcd;            // ALU should do BCD style carry
-reg adj_bcd;            // results should be BCD adjusted
+reg store_zero;
+reg trb_ins;
+reg txb_ins;
+reg rsb_ins;
+reg bbx_ins;
+reg bbx_cond;
+reg [2:0] bit_sel;
+reg bit_set;
+reg bit_ins;
+reg bit_ins_nv;
+reg plp;
+reg php;
+reg clc;
+reg sec;
+reg cld;
+reg sed;
+reg cli;
+reg sei;
+reg clv;
 
-/*
- * some flip flops to remember we're doing special instructions. These
- * get loaded at the DECODE state, and used later
- */
-reg store_zero;         // doing STZ instruction
-reg trb_ins;            // doing TRB instruction
-reg txb_ins;            // doing TSB/TRB instruction
-reg rsb_ins;            // doing RMB/SMB instruction (GameTank mod)
-reg bbx_ins;            // doing BBR/BBS instruction (GameTank mod)
-reg bbx_cond;           // latched BBR/BBS branch condition (GameTank mod)
-reg [2:0] bit_sel;      // RMB/SMB/BBR/BBS bit number, latched at DECODE (GameTank mod)
-reg bit_set;            // 1 = SMB/BBS, 0 = RMB/BBR, latched at DECODE (GameTank mod)
-reg bit_ins;            // doing BIT instruction
-reg bit_ins_nv;         // doing BIT instruction that will update the n and v flags (i.e. not BIT imm)
-reg plp;                // doing PLP instruction
-reg php;                // doing PHP instruction
-reg clc;                // clear carry
-reg sec;                // set carry
-reg cld;                // clear decimal
-reg sed;                // set decimal
-reg cli;                // clear interrupt
-reg sei;                // set interrupt
-reg clv;                // clear overflow
-
-reg res;                // in reset
-
-/*
- * ALU operations
- */
+reg res;
 
 parameter
         OP_OR  = 4'b1100,
@@ -262,78 +151,68 @@ parameter
         OP_ROL = 4'b1011,
         OP_A   = 4'b1111;
 
-/*
- * Microcode state machine. Basically, every addressing mode has its own
- * path through the state machine. Additional information, such as the
- * operation, source and destination registers are decoded in parallel, and
- * kept in separate flops.
- */
-
 parameter
-    ABS0   = 6'd0,  // ABS     - fetch LSB
-    ABS1   = 6'd1,  // ABS     - fetch MSB
-    ABSX0  = 6'd2,  // ABS, X  - fetch LSB and send to ALU (+X)
-    ABSX1  = 6'd3,  // ABS, X  - fetch MSB and send to ALU (+Carry)
-    ABSX2  = 6'd4,  // ABS, X  - Wait for ALU (only if needed)
-    BRA0   = 6'd5,  // Branch  - fetch offset and send to ALU (+PC[7:0])
-    BRA1   = 6'd6,  // Branch  - fetch opcode, and send PC[15:8] to ALU
-    BRA2   = 6'd7,  // Branch  - fetch opcode (if page boundary crossed)
-    BRK0   = 6'd8,  // BRK/IRQ - push PCH, send S to ALU (-1)
-    BRK1   = 6'd9,  // BRK/IRQ - push PCL, send S to ALU (-1)
-    BRK2   = 6'd10, // BRK/IRQ - push P, send S to ALU (-1)
-    BRK3   = 6'd11, // BRK/IRQ - write S, and fetch @ fffe
-    DECODE = 6'd12, // IR is valid, decode instruction, and write prev reg
-    FETCH  = 6'd13, // fetch next opcode, and perform prev ALU op
-    INDX0  = 6'd14, // (ZP,X)  - fetch ZP address, and send to ALU (+X)
-    INDX1  = 6'd15, // (ZP,X)  - fetch LSB at ZP+X, calculate ZP+X+1
-    INDX2  = 6'd16, // (ZP,X)  - fetch MSB at ZP+X+1
-    INDX3  = 6'd17, // (ZP,X)  - fetch data
-    INDY0  = 6'd18, // (ZP),Y  - fetch ZP address, and send ZP to ALU (+1)
-    INDY1  = 6'd19, // (ZP),Y  - fetch at ZP+1, and send LSB to ALU (+Y)
-    INDY2  = 6'd20, // (ZP),Y  - fetch data, and send MSB to ALU (+Carry)
-    INDY3  = 6'd21, // (ZP),Y) - fetch data (if page boundary crossed)
-    JMP0   = 6'd22, // JMP     - fetch PCL and hold
-    JMP1   = 6'd23, // JMP     - fetch PCH
-    JMPI0  = 6'd24, // JMP IND - fetch LSB and send to ALU for delay (+0)
-    JMPI1  = 6'd25, // JMP IND - fetch MSB, proceed with JMP0 state
-    JSR0   = 6'd26, // JSR     - push PCH, save LSB, send S to ALU (-1)
-    JSR1   = 6'd27, // JSR     - push PCL, send S to ALU (-1)
-    JSR2   = 6'd28, // JSR     - write S
-    JSR3   = 6'd29, // JSR     - fetch MSB
-    PULL0  = 6'd30, // PLP/PLA/PLX/PLY - save next op in IRHOLD, send S to ALU (+1)
-    PULL1  = 6'd31, // PLP/PLA/PLX/PLY - fetch data from stack, write S
-    PULL2  = 6'd32, // PLP/PLA/PLX/PLY - prefetch op, but don't increment PC
-    PUSH0  = 6'd33, // PHP/PHA/PHX/PHY - send A to ALU (+0)
-    PUSH1  = 6'd34, // PHP/PHA/PHX/PHY - write A/P, send S to ALU (-1)
-    READ   = 6'd35, // Read memory for read/modify/write (INC, DEC, shift)
-    REG    = 6'd36, // Read register for reg-reg transfers
-    RTI0   = 6'd37, // RTI     - send S to ALU (+1)
-    RTI1   = 6'd38, // RTI     - read P from stack
-    RTI2   = 6'd39, // RTI     - read PCL from stack
-    RTI3   = 6'd40, // RTI     - read PCH from stack
-    RTI4   = 6'd41, // RTI     - read PCH from stack
-    RTS0   = 6'd42, // RTS     - send S to ALU (+1)
-    RTS1   = 6'd43, // RTS     - read PCL from stack
-    RTS2   = 6'd44, // RTS     - write PCL to ALU, read PCH
-    RTS3   = 6'd45, // RTS     - load PC and increment
-    WRITE  = 6'd46, // Write memory for read/modify/write
-    ZP0    = 6'd47, // Z-page  - fetch ZP address
-    ZPX0   = 6'd48, // ZP, X   - fetch ZP, and send to ALU (+X)
-    ZPX1   = 6'd49, // ZP, X   - load from memory
-    IND0   = 6'd50, // (ZP)    - fetch ZP address, and send to ALU (+0)
-    JMPIX0 = 6'd51, // JMP (,X)- fetch LSB and send to ALU (+X)
-    JMPIX1 = 6'd52, // JMP (,X)- fetch MSB and send to ALU (+Carry)
-    JMPIX2 = 6'd53, // JMP (,X)- Wait for ALU (only if needed)
-    WAI0   = 6'd54, // WAI     - wait for IRQ or NMI (GameTank mod)
-    STP0   = 6'd55, // STP     - halted until reset (GameTank mod)
-    BBR0   = 6'd56, // BBR/BBS - fetch ZP address (GameTank mod)
-    BBR1   = 6'd57; // BBR/BBS - read ZP, latch bit condition (GameTank mod)
+    ABS0   = 6'd0,
+    ABS1   = 6'd1,
+    ABSX0  = 6'd2,
+    ABSX1  = 6'd3,
+    ABSX2  = 6'd4,
+    BRA0   = 6'd5,
+    BRA1   = 6'd6,
+    BRA2   = 6'd7,
+    BRK0   = 6'd8,
+    BRK1   = 6'd9,
+    BRK2   = 6'd10,
+    BRK3   = 6'd11,
+    DECODE = 6'd12,
+    FETCH  = 6'd13,
+    INDX0  = 6'd14,
+    INDX1  = 6'd15,
+    INDX2  = 6'd16,
+    INDX3  = 6'd17,
+    INDY0  = 6'd18,
+    INDY1  = 6'd19,
+    INDY2  = 6'd20,
+    INDY3  = 6'd21,
+    JMP0   = 6'd22,
+    JMP1   = 6'd23,
+    JMPI0  = 6'd24,
+    JMPI1  = 6'd25,
+    JSR0   = 6'd26,
+    JSR1   = 6'd27,
+    JSR2   = 6'd28,
+    JSR3   = 6'd29,
+    PULL0  = 6'd30,
+    PULL1  = 6'd31,
+    PULL2  = 6'd32,
+    PUSH0  = 6'd33,
+    PUSH1  = 6'd34,
+    READ   = 6'd35,
+    REG    = 6'd36,
+    RTI0   = 6'd37,
+    RTI1   = 6'd38,
+    RTI2   = 6'd39,
+    RTI3   = 6'd40,
+    RTI4   = 6'd41,
+    RTS0   = 6'd42,
+    RTS1   = 6'd43,
+    RTS2   = 6'd44,
+    RTS3   = 6'd45,
+    WRITE  = 6'd46,
+    ZP0    = 6'd47,
+    ZPX0   = 6'd48,
+    ZPX1   = 6'd49,
+    IND0   = 6'd50,
+    JMPIX0 = 6'd51,
+    JMPIX1 = 6'd52,
+    JMPIX2 = 6'd53,
+    WAI0   = 6'd54,
+    STP0   = 6'd55,
+    BBR0   = 6'd56,
+    BBR1   = 6'd57;
 
 `ifdef SIM
 
-/*
- * easy to read names in simulator output
- */
 reg [8*6-1:0] statename;
 
 always @*
@@ -397,24 +276,14 @@ always @*
 
     endcase
 
-//always @( PC )
-//      $display( "%t, PC:%04x IR:%02x A:%02x X:%02x Y:%02x S:%02x C:%d Z:%d V:%d N:%d P:%02x", $time, PC, IR, A, X, Y, S, C, Z, V, N, P );
-
 `endif
 
-
-
-/*
- * Program Counter Increment/Load. First calculate the base value in
- * PC_temp.
- */
 always @*
     case( state )
         DECODE:         if( (~I & IRQ) | NMI_edge )
                             PC_temp = { ABH, ABL };
                         else
                             PC_temp = PC;
-
 
         JMP1,
         JMPI1,
@@ -434,9 +303,6 @@ always @*
         default:        PC_temp = PC;
     endcase
 
-/*
- * Determine wether we need PC_temp, or PC_temp + 1
- */
 always @*
     case( state )
         DECODE:         if( (~I & IRQ) | NMI_edge )
@@ -450,7 +316,7 @@ always @*
         ABSX0,
         FETCH,
         BRA0,
-        BBR1,           // consume the BBR/BBS rel byte (GameTank mod)
+        BBR1,
         BRA2,
         BRK3,
         JMPI1,
@@ -458,25 +324,18 @@ always @*
         RTI4,
         RTS3:           PC_inc = 1;
 
-        JMPIX1:         PC_inc = ~CO;       // Don't increment PC if we are going to go through JMPIX2
+        JMPIX1:         PC_inc = ~CO;
 
         BRA1:           PC_inc = CO ^~ backwards;
 
         default:        PC_inc = 0;
     endcase
 
-/*
- * Set new PC
- */
 always @(posedge clk)
     if( ss_we )
-        PC <= ss_PC;            // save-state load; see the port note
+        PC <= ss_PC;
     else if( RDY )
         PC <= PC_temp + PC_inc;
-
-/*
- * Address Generator
- */
 
 parameter
         ZEROPAGE  = 8'h00,
@@ -522,7 +381,7 @@ always @*
         INDX2:          AB = { ZEROPAGE, ADD };
 
         ZP0,
-        BBR0,           // (GameTank mod)
+        BBR0,
         INDY0:          AB = { ZEROPAGE, DIMUX };
 
         REG,
@@ -534,11 +393,6 @@ always @*
         default:        AB = PC;
     endcase
 
-/*
- * ABH/ABL pair is used for registering previous address bus state.
- * This can be used to keep the current address, freeing up the original
- * source of the address, such as the ALU or DI.
- */
 always @(posedge clk)
     if( state != PUSH0 && state != PUSH1 && RDY &&
         state != PULL0 && state != PULL1 && state != PULL2 )
@@ -547,9 +401,6 @@ always @(posedge clk)
         ABH <= AB[15:8];
     end
 
-/*
- * Data Out MUX
- */
 always @*
     case( state )
         WRITE:   DO = ADD;
@@ -562,24 +413,14 @@ always @*
 
         PUSH1:   DO = php ? P : ADD;
 
-        // The B bit in the pushed status says which sequence this was, and it
-        // has to come from the DECISION, not from the live pins: an IRQ is only
-        // asserted for two coprocessor clocks around the tick (rtl/acp.sv
-        // stretches TC to one 3.58 MHz period), so by breakpoint-2 -- three
-        // cycles after DECODE -- the line is usually down again and the byte
-        // went out with B set. BRK_INT is that decision, latched.
         BRK2:    DO = BRK_INT ? (P & 8'b1110_1111) : P;
 
         default: DO = store_zero ? 8'b0 : regfile;
     endcase
 
-/*
- * Write Enable Generator
- */
-
 always @*
     case( state )
-        BRK0,   // writing to stack or memory
+        BRK0,
         BRK1,
         BRK2,
         JSR0,
@@ -587,7 +428,7 @@ always @*
         PUSH1,
         WRITE:   WE = 1;
 
-        INDX3,  // only if doing a STA, STX or STY
+        INDX3,
         INDY3,
         ABSX2,
         ABS1,
@@ -597,13 +438,7 @@ always @*
         default: WE = 0;
     endcase
 
-/*
- * register file, contains A, X, Y and S (stack pointer) registers. At each
- * cycle only 1 of those registers needs to be accessed, so they combined
- * in a small memory, saving resources.
- */
-
-reg write_register;             // set when register file is written
+reg write_register;
 
 always @*
     case( state )
@@ -619,41 +454,29 @@ always @*
        default: write_register = 0;
     endcase
 
-/*
- * BCD adjust logic
- */
-
 always @(posedge clk)
-    adj_bcd <= adc_sbc & D;     // '1' when doing a BCD instruction
+    adj_bcd <= adc_sbc & D;
 
 reg [3:0] ADJL;
 reg [3:0] ADJH;
 
-// adjustment term to be added to ADD[3:0] based on the following
-// adj_bcd: '1' if doing ADC/SBC with D=1
-// adc_bcd: '1' if doing ADC with D=1
-// HC     : half carry bit from ALU
 always @* begin
     casex( {adj_bcd, adc_bcd, HC} )
-         3'b0xx: ADJL = 4'd0;   // no BCD instruction
-         3'b100: ADJL = 4'd10;  // SBC, and digital borrow
-         3'b101: ADJL = 4'd0;   // SBC, but no borrow
-         3'b110: ADJL = 4'd0;   // ADC, but no carry
-         3'b111: ADJL = 4'd6;   // ADC, and decimal/digital carry
+         3'b0xx: ADJL = 4'd0;
+         3'b100: ADJL = 4'd10;
+         3'b101: ADJL = 4'd0;
+         3'b110: ADJL = 4'd0;
+         3'b111: ADJL = 4'd6;
     endcase
 end
 
-// adjustment term to be added to ADD[7:4] based on the following
-// adj_bcd: '1' if doing ADC/SBC with D=1
-// adc_bcd: '1' if doing ADC with D=1
-// CO     : carry out bit from ALU
 always @* begin
     casex( {adj_bcd, adc_bcd, CO} )
-         3'b0xx: ADJH = 4'd0;   // no BCD instruction
-         3'b100: ADJH = 4'd10;  // SBC, and digital borrow
-         3'b101: ADJH = 4'd0;   // SBC, but no borrow
-         3'b110: ADJH = 4'd0;   // ADC, but no carry
-         3'b111: ADJH = 4'd6;   // ADC, and decimal/digital carry
+         3'b0xx: ADJH = 4'd0;
+         3'b100: ADJH = 4'd10;
+         3'b101: ADJH = 4'd0;
+         3'b110: ADJH = 4'd0;
+         3'b111: ADJH = 4'd6;
     endcase
 end
 
@@ -671,16 +494,9 @@ assign AZ1 = AZ;
 
 `endif
 
-/*
- * write to a register. Usually this is the (BCD corrected) output of the
- * ALU, but in case of the JSR0 we use the S register to temporarily store
- * the PCL. This is possible, because the S register itself is stored in
- * the ALU during those cycles.
- */
 always @(posedge clk)
     if( ss_we ) begin
-        // The machine is stopped for this (RDY is low for the whole
-        // transfer), so no other write to this register file is in flight.
+
         AXYS[SEL_A] <= ss_A;
         AXYS[SEL_X] <= ss_X;
         AXYS[SEL_Y] <= ss_Y;
@@ -689,11 +505,6 @@ always @(posedge clk)
     else if( write_register & RDY )
         AXYS[regsel] <= (state == JSR0) ? DIMUX : AO;
 
-/*
- * register select logic. This determines which of the A, X, Y or
- * S registers will be accessed.
- */
-
 always @*
     case( state )
         INDY1,
@@ -701,7 +512,6 @@ always @*
         ZPX0,
         JMPIX0,
         ABSX0  : regsel = index_y ? SEL_Y : SEL_X;
-
 
         DECODE : regsel = dst_reg;
 
@@ -720,10 +530,6 @@ always @*
         default: regsel = src_reg;
     endcase
 
-/*
- * ALU
- */
-
 ALU ALU( .clk(clk),
          .op(alu_op),
          .right(alu_shift_right),
@@ -738,10 +544,6 @@ ALU ALU( .clk(clk),
          .N(AN),
          .HC(HC),
          .RDY(RDY) );
-
-/*
- * Select current ALU operation
- */
 
 always @*
     case( state )
@@ -765,33 +567,17 @@ always @*
      default:   alu_op = OP_ADD;
     endcase
 
-/*
- * Determine shift right signal to ALU
- */
-
 always @*
     if( state == FETCH || state == REG || state == READ )
         alu_shift_right = shift_right;
     else
         alu_shift_right = 0;
 
-/*
- * RMB/SMB bit mask from the opcode fields latched at DECODE (GameTank mod).
- */
-
 wire [7:0] rsb_mask = 8'h01 << bit_sel;
-
-/*
- * Sign extend branch offset.
- */
 
 always @(posedge clk)
     if( RDY )
         backwards <= DIMUX[7];
-
-/*
- * ALU A Input MUX
- */
 
 always @*
     case( state )
@@ -821,20 +607,15 @@ always @*
         BRA0,
         READ:   AI = DIMUX;
 
-        BRA1:   AI = ABH;       // don't use PCH in case we're
+        BRA1:   AI = ABH;
 
         FETCH:  AI = load_only ? 8'b0 : regfile;
 
         DECODE,
-        ABS1:   AI = 8'hxx;     // don't care
+        ABS1:   AI = 8'hxx;
 
         default:  AI = 0;
     endcase
-
-
-/*
- * ALU B Input mux
- */
 
 always @*
     case( state )
@@ -856,7 +637,7 @@ always @*
          PULL0,
          RTS0:  BI = 8'h00;
 
-         READ:  BI = rsb_ins ? (bit_set ? rsb_mask : ~rsb_mask) :  // (GameTank mod)
+         READ:  BI = rsb_ins ? (bit_set ? rsb_mask : ~rsb_mask) :
                      txb_ins ? (trb_ins ? ~regfile : regfile) : 8'h00;
 
          BRA0:  BI = PCL;
@@ -866,10 +647,6 @@ always @*
 
          default:       BI = DIMUX;
     endcase
-
-/*
- * ALU CI (carry in) mux
- */
 
 always @*
     case( state )
@@ -901,14 +678,6 @@ always @*
         default:        CI = 0;
     endcase
 
-/*
- * Processor Status Register update
- *
- */
-
-/*
- * Update C flag when doing ADC/SBC, shift/rotate, compare
- */
 always @(posedge clk )
     if( ss_we )
         C <= ss_P[0];
@@ -927,23 +696,16 @@ always @(posedge clk )
         end
     end
 
-/*
- * Special Z flag got TRB/TSB
- */
 always @(posedge clk)
     if( ss_st_we )
         AZ2 <= ss_st_in[24];
     else if (RDY)
         AZ2 <= ~|(AI & regfile);
 
-/*
- * Update Z, N flags when writing A, X, Y, Memory, or when doing compare
- */
-
 always @(posedge clk)
     if( ss_we )
         Z <= ss_P[1];
-    else if( state == WRITE && ~rsb_ins)     // (GameTank mod: RMB/SMB flag-free)
+    else if( state == WRITE && ~rsb_ins)
         Z <= txb_ins ? AZ2 : AZ1;
     else if( state == RTI2 )
         Z <= DIMUX[1];
@@ -957,7 +719,7 @@ always @(posedge clk)
 always @(posedge clk)
     if( ss_we )
         N <= ss_P[7];
-    else if( state == WRITE && ~txb_ins && ~rsb_ins)  // (GameTank mod)
+    else if( state == WRITE && ~txb_ins && ~rsb_ins)
         N <= AN1;
     else if( state == RTI2 )
         N <= DIMUX[7];
@@ -968,10 +730,6 @@ always @(posedge clk)
             N <= AN1;
     end else if( state == FETCH && bit_ins_nv )
         N <= DIMUX[7];
-
-/*
- * Update I flag
- */
 
 always @(posedge clk)
     if( ss_we )
@@ -986,13 +744,10 @@ always @(posedge clk)
     end else if( state == DECODE )
         if( plp ) I <= ADD[2];
 
-/*
- * Update D flag
- */
 always @(posedge clk )
     if( ss_we )
         D <= ss_P[3];
-    else if( state == BRK3 )         // GameTank mod: 65C02 clears D on interrupts
+    else if( state == BRK3 )
         D <= 0;
     else if( state == RTI2 )
         D <= DIMUX[3];
@@ -1002,9 +757,6 @@ always @(posedge clk )
         if( plp ) D <= ADD[3];
     end
 
-/*
- * Update V flag
- */
 always @(posedge clk )
     if( ss_we )
         V <= ss_P[6];
@@ -1016,16 +768,6 @@ always @(posedge clk )
         if( plp )     V <= ADD[6];
     end else if( state == FETCH && bit_ins_nv )
         V <= DIMUX[6];
-
-/*
- * Instruction decoder
- */
-
-/*
- * IR register/mux. Hold previous DI value in IRHOLD in PULL0 and PUSH0
- * states. In these states, the IR has been prefetched, and there is no
- * time to read the IR again before the next decode.
- */
 
 always @(posedge clk )
     if( reset )
@@ -1053,9 +795,6 @@ always @(posedge clk )
 
 assign DIMUX = ~RDY ? DIHOLD : DI;
 
-/*
- * Microcode state machine
- */
 always @(posedge clk or posedge reset)
     if( reset )
         state <= BRK0;
@@ -1064,52 +803,67 @@ always @(posedge clk or posedge reset)
     else if( RDY ) case( state )
         DECODE  :
             casex ( IR )
-                // TODO Review for simplifications as in verilog the first matching case has priority
+
                 8'b0000_0000:   state <= BRK0;
                 8'b0010_0000:   state <= JSR0;
-                8'b0010_1100:   state <= ABS0;  // BIT abs
-                8'b1001_1100:   state <= ABS0;  // STZ abs
-                8'b000x_1100:   state <= ABS0;  // TSB/TRB
-                8'b0100_0000:   state <= RTI0;  //
+                8'b0010_1100:   state <= ABS0;
+                8'b1001_1100:   state <= ABS0;
+                8'b000x_1100:   state <= ABS0;
+                8'b0100_0000:   state <= RTI0;
                 8'b0100_1100:   state <= JMP0;
                 8'b0110_0000:   state <= RTS0;
                 8'b0110_1100:   state <= JMPI0;
                 8'b0111_1100:   state <= JMPIX0;
-                8'b1100_1011:   state <= WAI0;  // WAI (GameTank mod)
-                8'b1101_1011:   state <= STP0;  // STP (GameTank mod)
-                8'bxxxx_0111:   state <= ZP0;   // RMB/SMB zp (GameTank mod)
-                8'bxxxx_1111:   state <= BBR0;  // BBR/BBS zp,rel (GameTank mod)
+                8'b1100_1011:   state <= WAI0;
+                8'b1101_1011:   state <= STP0;
+                8'bxxxx_0111:   state <= ZP0;
+                8'bxxxx_1111:   state <= BBR0;
 `ifdef IMPLEMENT_NOPS
-                8'bxxxx_xx11:   state <= REG;   // (NOP1: 3/7/B/F column)
-                8'bxxx0_0010:   state <= FETCH; // (NOP2: 2 column, 4 column handled correctly below)
-                8'bx1x1_1100:   state <= ABS0;  // (NOP3: C column)
+                8'b0xxx_x011,
+                8'b10xx_x011,
+                8'b111x_x011,
+                8'b110x_0011:   state <= REG;
+                8'b0xx0_0010,
+                8'b1000_0010:   state <= FETCH;
+                8'b0101_1100,
+                8'b11x1_1100:   state <= ABS0;
 `endif
                 8'b0x00_1000:   state <= PUSH0;
                 8'b0x10_1000:   state <= PULL0;
-                8'b0xx1_1000:   state <= REG;   // CLC, SEC, CLI, SEI
-                8'b11x0_00x0:   state <= FETCH; // IMM
-                8'b1x10_00x0:   state <= FETCH; // IMM
-                8'b1xx0_1100:   state <= ABS0;  // X/Y abs
-                8'b1xxx_1000:   state <= REG;   // DEY, TYA, ...
+                8'b0xx1_1000:   state <= REG;
+                8'b1100_00x0,
+                8'b1110_00x0,
+                8'b1010_00x0:   state <= FETCH;
+                8'b1xx0_1100:   state <= ABS0;
+                8'b1xxx_1000:   state <= REG;
                 8'bxxx0_0001:   state <= INDX0;
-                8'bxxx1_0010:   state <= IND0;  // (ZP) odd 2 column
-                8'b000x_0100:   state <= ZP0;   // TSB/TRB
-                8'bxxx0_01xx:   state <= ZP0;
-                8'bxxx0_1001:   state <= FETCH; // IMM
-                8'bxxx0_1101:   state <= ABS0;  // even D column
-                8'bxxx0_1110:   state <= ABS0;  // even E column
-                8'bxxx1_0000:   state <= BRA0;  // odd 0 column (Branches)
-                8'b1000_0000:   state <= BRA0;  // BRA
-                8'bxxx1_0001:   state <= INDY0; // odd 1 column
-                8'bxxx1_01xx:   state <= ZPX0;  // odd 4,5,6,7 columns
-                8'bxxx1_1001:   state <= ABSX0; // odd 9 column
-                8'bx011_1100:   state <= ABSX0; // C column BIT (3C), LDY (BC)
-                8'bxxx1_11x1:   state <= ABSX0; // odd D, F columns
-                8'bxxx1_111x:   state <= ABSX0; // odd E, F columns
-                8'bx101_1010:   state <= PUSH0; // PHX/PHY
-                8'bx111_1010:   state <= PULL0; // PLX/PLY
-                8'bx0xx_1010:   state <= REG;   // <shift> A, TXA, ...  NOP
-                8'bxxx0_1010:   state <= REG;   // <shift> A, TXA, ...  NOP
+                8'bxxx1_0010:   state <= IND0;
+                8'b000x_0100:   state <= ZP0;
+                8'b1xx0_0100,
+                8'b01x0_0100,
+                8'b0010_0100,
+                8'bxxx0_0101,
+                8'bxxx0_0110:   state <= ZP0;
+                8'bxxx0_1001:   state <= FETCH;
+                8'bxxx0_1101:   state <= ABS0;
+                8'bxxx0_1110:   state <= ABS0;
+                8'bxxx1_0000:   state <= BRA0;
+                8'b1000_0000:   state <= BRA0;
+                8'bxxx1_0001:   state <= INDY0;
+                8'b1xx1_0100,
+                8'b01x1_0100,
+                8'b0011_0100,
+                8'bxxx1_0101,
+                8'bxxx1_0110:   state <= ZPX0;
+                8'bxxx1_1001:   state <= ABSX0;
+                8'bx011_1100:   state <= ABSX0;
+                8'bxxx1_1101,
+                8'bxxx1_1110:   state <= ABSX0;
+                8'bx101_1010:   state <= PUSH0;
+                8'bx111_1010:   state <= PULL0;
+                8'bx0xx_1010,
+                8'bx1x0_1010:   state <= REG;
+                default: ;
             endcase
 
         ZP0     : state <= write_back ? READ : FETCH;
@@ -1171,8 +925,8 @@ always @(posedge clk or posedge reset)
 
         BRA0    : state <= cond_true ? BRA1 : DECODE;
 
-        BBR0    : state <= BBR1;    // (GameTank mod)
-        BBR1    : state <= BRA0;    // (GameTank mod)
+        BBR0    : state <= BBR1;
+        BBR1    : state <= BRA0;
         BRA1    : state <= (CO ^ backwards) ? BRA2 : DECODE;
         BRA2    : state <= DECODE;
 
@@ -1187,15 +941,11 @@ always @(posedge clk or posedge reset)
         BRK2    : state <= BRK3;
         BRK3    : state <= JMP0;
 
-        WAI0    : state <= (IRQ | NMI_edge) ? DECODE : WAI0;  // GameTank mod
-        STP0    : state <= STP0;                              // GameTank mod
+        WAI0    : state <= (IRQ | NMI_edge) ? DECODE : WAI0;
+        STP0    : state <= STP0;
 
     endcase
 
-
-/*
- * Sync state machine
- */
 always @(posedge clk or posedge reset)
     if( reset )
         SYNC <= 1'b0;
@@ -1210,15 +960,9 @@ always @(posedge clk or posedge reset)
         RTI4,
         JMP1,
         BRA2   : SYNC <= 1'b1;
-        WAI0   : SYNC <= (IRQ | NMI_edge);  // GameTank mod: like REG on wake
+        WAI0   : SYNC <= (IRQ | NMI_edge);
         default: SYNC <= 1'b0;
     endcase
-
-//assign SYNC = state == DECODE;
-
-/*
- * Additional control signals
- */
 
 always @(posedge clk)
      if( reset )
@@ -1228,19 +972,19 @@ always @(posedge clk)
 
 always @(posedge clk)
      if( state == DECODE && RDY )
-        casex( IR )             // DMB: Checked for 65C02 NOP collisions
-                8'b0xx1_0010,   // ORA, AND, EOR, ADC (zp)
-                8'b1x11_0010,   // LDA, SBC (zp)
-                8'b0xxx_1010,   // ASLA, INCA, ROLA, DECA, LSRA, PHY, RORA, PLY
-                8'b0xxx_xx01,   // ORA, AND, EOR, ADC
-                8'b100x_10x0,   // DEY, TYA, TXA, TXS
-                8'b1010_xxx0,   // LDA/LDX/LDY
-                8'b1011_1010,   // TSX
-                8'b1011_x1x0,   // LDX/LDY
-                8'b1100_1010,   // DEX
-                8'b11x1_1010,   // PHX, PLX
-                8'b1x1x_xx01,   // LDA, SBC
-                8'bxxx0_1000:   // PHP, PLP, PHA, PLA, DEY, TAY, INY, INX
+        casex( IR )
+                8'b0xx1_0010,
+                8'b1x11_0010,
+                8'b0xxx_1010,
+                8'b0xxx_xx01,
+                8'b100x_10x0,
+                8'b1010_xxx0,
+                8'b1011_1010,
+                8'b1011_x1x0,
+                8'b1100_1010,
+                8'b11x1_1010,
+                8'b1x1x_xx01,
+                8'bxxx0_1000:
                                 load_reg <= 1;
 
                 default:        load_reg <= 0;
@@ -1249,23 +993,23 @@ always @(posedge clk)
 always @(posedge clk)
      if( state == DECODE && RDY )
         casex( IR )
-                8'b1110_1000,   // INX
-                8'b1100_1010,   // DEX
-                8'b1111_1010,   // PLX
-                8'b1010_0010,   // LDX imm
-                8'b101x_x110,   // LDX
-                8'b101x_1x10:   // LDX, TAX, TSX
+                8'b1110_1000,
+                8'b1100_1010,
+                8'b1111_1010,
+                8'b1010_0010,
+                8'b101x_x110,
+                8'b101x_1x10:
                                 dst_reg <= SEL_X;
 
-                8'b0x00_1000,   // PHP, PHA
-                8'bx101_1010,   // PHX, PHY
-                8'b1001_1010:   // TXS
+                8'b0x00_1000,
+                8'bx101_1010,
+                8'b1001_1010:
                                 dst_reg <= SEL_S;
 
-                8'b1x00_1000,   // DEY, DEX
-                8'b0111_1010,   // PLY
-                8'b101x_x100,   // LDY
-                8'b1010_x000:   // LDY #imm, TAY
+                8'b1x00_1000,
+                8'b0111_1010,
+                8'b101x_x100,
+                8'b1010_x000:
                                 dst_reg <= SEL_Y;
 
                 default:        dst_reg <= SEL_A;
@@ -1274,21 +1018,21 @@ always @(posedge clk)
 always @(posedge clk)
      if( state == DECODE && RDY )
         casex( IR )
-                8'b1011_1010:   // TSX
+                8'b1011_1010:
                                 src_reg <= SEL_S;
 
-                8'b100x_x110,   // STX
-                8'b100x_1x10,   // TXA, TXS
-                8'b1110_xx00,   // INX, CPX
-                8'b1101_1010,   // PHX
-                8'b1100_1010:   // DEX
+                8'b100x_x110,
+                8'b100x_1x10,
+                8'b1110_xx00,
+                8'b1101_1010,
+                8'b1100_1010:
                                 src_reg <= SEL_X;
 
-                8'b100x_x100,   // STY
-                8'b1001_1000,   // TYA
-                8'b1100_xx00,   // CPY
-                8'b0101_1010,   // PHY
-                8'b1x00_1000:   // DEY, INY
+                8'b100x_x100,
+                8'b1001_1000,
+                8'b1100_xx00,
+                8'b0101_1010,
+                8'b1x00_1000:
                                 src_reg <= SEL_Y;
 
                 default:        src_reg <= SEL_A;
@@ -1297,23 +1041,22 @@ always @(posedge clk)
 always @(posedge clk)
      if( state == DECODE && RDY )
         casex( IR )
-                8'bxxx1_0001,   // INDY
-                8'b10x1_0110,   // LDX zp,Y / STX zp,Y
-                8'b1011_1110,   // LDX abs,Y
-                8'bxxxx_1001:   // abs, Y
+                8'bxxx1_0001,
+                8'b10x1_0110,
+                8'b1011_1110,
+                8'bxxxx_1001:
                                 index_y <= 1;
 
                 default:        index_y <= 0;
         endcase
 
-
 always @(posedge clk)
      if( state == DECODE && RDY )
-        casex( IR )             // DMB: Checked for 65C02 NOP collisions
-                8'b1001_0010,   // STA (zp)
-                8'b100x_x1x0,   // STX, STY, STZ abs, STZ abs,x
-                8'b011x_0100,   // STZ zp, STZ zp,x
-                8'b100x_xx01:   // STA
+        casex( IR )
+                8'b1001_0010,
+                8'b100x_x1x0,
+                8'b011x_0100,
+                8'b100x_xx01:
                                 store <= 1;
 
                 default:        store <= 0;
@@ -1322,21 +1065,20 @@ always @(posedge clk)
 
 always @(posedge clk )
      if( state == DECODE && RDY )
-        casex( IR )             // DMB: Checked for 65C02 NOP collisions
-                8'b0xxx_x110,   // ASL, ROL, LSR, ROR
-                8'b000x_x100,   // TSB/TRB
-                8'bxxxx_0111,   // RMB/SMB (GameTank mod)
-                8'b11xx_x110:   // DEC/INC
+        casex( IR )
+                8'b0xxx_x110,
+                8'b000x_x100,
+                8'bxxxx_0111,
+                8'b11xx_x110:
                                 write_back <= 1;
 
                 default:        write_back <= 0;
         endcase
 
-
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b101x_xxxx:   // LDA, LDX, LDY
+                8'b101x_xxxx:
                                 load_only <= 1;
                 default:        load_only <= 0;
         endcase
@@ -1344,9 +1086,9 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b0001_1010,   // INCA
-                8'b111x_x110,   // INC
-                8'b11x0_1000:   // INX, INY
+                8'b0001_1010,
+                8'b111x_x110,
+                8'b11x0_1000:
                                 inc <= 1;
 
                 default:        inc <= 0;
@@ -1355,8 +1097,8 @@ always @(posedge clk )
 always @(posedge clk )
      if( (state == DECODE || state == BRK0) && RDY )
         casex( IR )
-                8'bx111_0010,   // SBC (zp), ADC (zp)
-                8'bx11x_xx01:   // SBC, ADC
+                8'bx111_0010,
+                8'bx11x_xx01:
                                 adc_sbc <= 1;
 
                 default:        adc_sbc <= 0;
@@ -1365,8 +1107,8 @@ always @(posedge clk )
 always @(posedge clk )
      if( (state == DECODE || state == BRK0) && RDY )
         casex( IR )
-                8'b0111_0010,   // ADC (zp)
-                8'b011x_xx01:   // ADC
+                8'b0111_0010,
+                8'b011x_xx01:
                                 adc_bcd <= D;
 
                 default:        adc_bcd <= 0;
@@ -1375,8 +1117,8 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b0xxx_x110,   // ASL, ROL, LSR, ROR (abs, absx, zpg, zpgx)
-                8'b0xx0_1010:   // ASL, ROL, LSR, ROR (acc)
+                8'b0xxx_x110,
+                8'b0xx0_1010:
                                 shift <= 1;
 
                 default:        shift <= 0;
@@ -1385,10 +1127,10 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b1101_0010,   // CMP (zp)
-                8'b11x0_0x00,   // CPX, CPY (imm/zp)
-                8'b11x0_1100,   // CPX, CPY (abs)
-                8'b110x_xx01:   // CMP
+                8'b1101_0010,
+                8'b11x0_0x00,
+                8'b11x0_1100,
+                8'b110x_xx01:
                                 compare <= 1;
 
                 default:        compare <= 0;
@@ -1397,8 +1139,8 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b01xx_x110,   // ROR, LSR
-                8'b01xx_1x10:   // ROR, LSR
+                8'b01xx_x110,
+                8'b01xx_1x10:
                                 shift_right <= 1;
 
                 default:        shift_right <= 0;
@@ -1407,8 +1149,8 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b0x10_1010,   // ROL A, ROR A
-                8'b0x1x_x110:   // ROR, ROL
+                8'b0x10_1010,
+                8'b0x1x_x110:
                                 rotate <= 1;
 
                 default:        rotate <= 0;
@@ -1417,43 +1159,43 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b0xxx_0111:   // RMB (GameTank mod)
+                8'b0xxx_0111:
                                 op <= OP_AND;
 
-                8'b1xxx_0111:   // SMB (GameTank mod)
+                8'b1xxx_0111:
                                 op <= OP_OR;
 
-                8'b0000_x100:   // TSB
+                8'b0000_x100:
                                 op <= OP_OR;
 
-                8'b0001_x100:   // TRB
+                8'b0001_x100:
                                 op <= OP_AND;
 
-                8'b00xx_x110,   // ROL, ASL
-                8'b00x0_1010:   // ROL, ASL
+                8'b00xx_x110,
+                8'b00x0_1010:
                                 op <= OP_ROL;
 
-                8'b1000_1001,   // BIT imm
-                8'b001x_x100:   // BIT zp/abs/zpx/absx
+                8'b1000_1001,
+                8'b001x_x100:
                                 op <= OP_AND;
 
-                8'b01xx_x110,   // ROR, LSR
-                8'b01xx_1x10:   // ROR, LSR
+                8'b01xx_x110,
+                8'b01xx_1x10:
                                 op <= OP_A;
 
-                8'b11x1_0010,   // CMP, SBC (zp)
-                8'b0011_1010,   // DEC A
-                8'b1000_1000,   // DEY
-                8'b1100_1010,   // DEX
-                8'b110x_x110,   // DEC
-                8'b11xx_xx01,   // CMP, SBC
-                8'b11x0_0x00,   // CPX, CPY (imm, zpg)
+                8'b11x1_0010,
+                8'b0011_1010,
+                8'b1000_1000,
+                8'b1100_1010,
+                8'b110x_x110,
+                8'b11xx_xx01,
+                8'b11x0_0x00,
                 8'b11x0_1100:   op <= OP_SUB;
 
-                8'b00x1_0010,   // ORA, AND (zp)
-                8'b0x01_0010,   // ORA, EOR (zp)
-                8'b010x_xx01,   // EOR
-                8'b00xx_xx01:   // ORA, AND
+                8'b00x1_0010,
+                8'b0x01_0010,
+                8'b010x_xx01,
+                8'b00xx_xx01:
                                 op <= { 2'b11, IR[6:5] };
 
                 default:        op <= OP_ADD;
@@ -1462,20 +1204,20 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b001x_x100:   // BIT zp/abs/zpx/absx (update N,V,Z)
+                8'b001x_x100:
                                 {bit_ins, bit_ins_nv}  <= 2'b11;
 
-                8'b1000_1001:   // BIT imm (update Z)
+                8'b1000_1001:
                                 {bit_ins, bit_ins_nv}  <= 2'b10;
 
-                default:        // not a BIT instruction
+                default:
                                 {bit_ins, bit_ins_nv}  <= 2'b00;
         endcase
 
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b000x_x100:   // TRB/TSB
+                8'b000x_x100:
                                 txb_ins <= 1;
 
                 default:        txb_ins <= 0;
@@ -1484,24 +1226,16 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b0001_x100:   // TRB
+                8'b0001_x100:
                                 trb_ins <= 1;
 
                 default:        trb_ins <= 0;
         endcase
 
-/*
- * GameTank mod: Rockwell/WDC bit instructions (W65C02S has them; the
- * GameTank emulator implements them; Ganymede executes them by the
- * hundred-thousand). RMB/SMB ride the zero-page read-modify-write path
- * with a decoded mask operand; BBR/BBS read zero page via BBR0/BBR1 and
- * reuse the branch datapath with the latched bit as the condition.
- */
-
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'bxxxx_0111:   // RMB/SMB
+                8'bxxxx_0111:
                                 rsb_ins <= 1;
 
                 default:        rsb_ins <= 0;
@@ -1510,7 +1244,7 @@ always @(posedge clk )
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'bxxxx_1111:   // BBR/BBS
+                8'bxxxx_1111:
                                 bbx_ins <= 1;
 
                 default:        bbx_ins <= 0;
@@ -1527,16 +1261,13 @@ always @(posedge clk)
 always @(posedge clk )
      if( state == DECODE && RDY )
         casex( IR )
-                8'b1001_11x0,   // STZ abs, STZ abs,x
-                8'b011x_0100:   // STZ zp, STZ zp,x
+                8'b1001_11x0,
+                8'b011x_0100:
                                 store_zero <= 1;
 
                 default:        store_zero <= 0;
         endcase
 
-/*
- * special instructions
- */
 always @(posedge clk )
      if( state == DECODE && RDY ) begin
         php <= (IR == 8'h08);
@@ -1554,7 +1285,7 @@ always @(posedge clk)
     if( RDY )
         cond_code <= IR[7:4];
 
-reg cond_true_std;      // flag-based condition (GameTank mod: renamed)
+reg cond_true_std;
 
 always @*
     case( cond_code )
@@ -1566,22 +1297,15 @@ always @*
             4'b1011: cond_true_std = C;
             4'b1101: cond_true_std = ~Z;
             4'b1111: cond_true_std = Z;
-            default: cond_true_std = 1; // BRA is 80
+            default: cond_true_std = 1;
     endcase
 
-// GameTank mod: BBR/BBS branch on the bit latched from zero page in BBR1
 always @*
     cond_true = bbx_ins ? bbx_cond : cond_true_std;
 
+reg NMI_1 = 0;
+reg NMI_taking = 0;
 
-reg NMI_1 = 0;          // delayed NMI signal
-reg NMI_taking = 0;     // GameTank mod: this BRK sequence vectors to NMI
-/*
- * GameTank mod: the BRK sequence in flight was entered from the interrupt
- * line rather than from a fetched BRK opcode. Latched at the DECODE that
- * starts it, consumed at BRK2 for the pushed status byte, and in the state
- * word because a save can be taken between the two.
- */
 reg BRK_INT = 0;
 
 always @(posedge clk)
@@ -1593,13 +1317,6 @@ always @(posedge clk)
 always @(posedge clk)
     NMI_1 <= NMI;
 
-/*
- * GameTank mod: only consume NMI_edge when the interrupt sequence actually
- * took the NMI vector. Upstream cleared it at any BRK3 — an IRQ entry that
- * coincided with an NMI edge would silently eat the NMI (the GameTank ACP
- * hits this constantly: sample-rate IRQs run while the main CPU sends NMI
- * commands). Real hardware latches the edge until serviced.
- */
 always @(posedge clk)
     if( RDY && state == BRK2 )
         NMI_taking <= NMI_edge & ~res;
@@ -1612,20 +1329,91 @@ always @(posedge clk )
     else if( NMI & ~NMI_1 )
         NMI_edge <= 1;
 
-/*
- * The save-direction read of the microcode: everything the next cycle of the
- * instruction in flight depends on, and nothing that is a function of it.
- */
 assign ss_st = {37'h0, BRK_INT, NMI_edge, AZ2, DIHOLD, IRHOLD, 1'b0,
                 IRHOLD_valid, state};
 
-/*
- * The save-direction read of the register file. P is assembled the way PLP
- * would see it: bit 5 set (unused on the 65C02), bit 4 clear (B is not a
- * stored flag), and the six real flags around it -- which is also what a
- * restore writes back, since `ss_P` only carries those six.
- */
 assign ss_q = {8'h00, {N, V, 1'b1, 1'b0, D, I, Z, C},
                AXYS[SEL_S], AXYS[SEL_Y], AXYS[SEL_X], AXYS[SEL_A], PC};
 
 endmodule
+
+// === alu_65c02.v ===
+module ALU( clk, op, right, AI, BI, CI, CO, BCD, OUT, V, Z, N, HC, RDY );
+	input clk;
+	input right;
+	input [3:0] op;
+	input [7:0] AI;
+	input [7:0] BI;
+	input CI;
+	input BCD;
+	output [7:0] OUT;
+	output CO;
+	output V;
+	output Z;
+	output N;
+	output HC;
+	input RDY;
+
+reg [7:0] OUT;
+reg CO;
+wire V;
+wire Z;
+reg N;
+reg HC;
+
+reg AI7;
+reg BI7;
+reg [8:0] temp_logic;
+reg [7:0] temp_BI;
+reg [4:0] temp_l;
+reg [4:0] temp_h;
+wire [8:0] temp = { temp_h, temp_l[3:0] };
+wire adder_CI = (right | (op[3:2] == 2'b11)) ? 1'b0 : CI;
+
+always @*  begin
+	case( op[1:0] )
+	    2'b00: temp_logic = AI | BI;
+	    2'b01: temp_logic = AI & BI;
+	    2'b10: temp_logic = AI ^ BI;
+	    2'b11: temp_logic = AI;
+	endcase
+
+	if( right )
+	    temp_logic = { AI[0], CI, AI[7:1] };
+end
+
+always @* begin
+	case( op[3:2] )
+	    2'b00: temp_BI = BI;
+	    2'b01: temp_BI = ~BI;
+	    2'b10: temp_BI = temp_logic[7:0];
+	    2'b11: temp_BI = 0;
+	endcase
+end
+
+wire HC9 = BCD & (temp_l[3:1] >= 3'd5);
+
+wire CO9 = BCD & (temp_h[3:1] >= 3'd5);
+
+wire temp_HC = temp_l[4] | HC9;
+
+always @* begin
+	temp_l = temp_logic[3:0] + temp_BI[3:0] + adder_CI;
+	temp_h = temp_logic[8:4] + temp_BI[7:4] + temp_HC;
+end
+
+always @(posedge clk)
+    if( RDY ) begin
+	AI7 <= AI[7];
+	BI7 <= temp_BI[7];
+	OUT <= temp[7:0];
+	CO  <= temp[8] | CO9;
+	N   <= temp[7];
+	HC  <= temp_HC;
+    end
+
+assign V = AI7 ^ BI7 ^ CO ^ N;
+assign Z = ~|OUT;
+
+endmodule
+

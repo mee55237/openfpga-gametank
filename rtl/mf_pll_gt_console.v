@@ -1,38 +1,10 @@
-// ---------------------------------------------------------------------------
-// mf_pll_gt_console -- the console clock, and the audio master clock.
-//
 // The `altera_pll` megafunction, hand-written in the same shape as
-// rtl/mf_pll_mc64_0002.v (which is a fit-and-runs-on-hardware core's own PLL):
-// it is deliberately NOT an IP wizard file, so there is nothing to regenerate
-// and no .qip to get out of step with the QSF.
-//
-//   outclk_0   28.636364 MHz  the GameTank console: 65C02, blitter, ACP,
-//                             video counters, PSRAM controller. This is the
-//                             NTSC colour subcarrier x 8 = 315/11 MHz, the
-//                             rate the real machine runs at.
-//   outclk_1   12.288000 MHz  audio master clock. D / 256 = 48.000 kHz
-//                             exactly, which is what the APF wants.
-//
-// REFERENCE: 74.25 MHz (clk_74a).
-//
-// ON EXACTNESS. 28.636364 / 74.25 = 28636364/74250000, which does not reduce
-// to small integers the way Minicube64's 6.4 MHz (128/15) does: with the
-// M/N counters capped at 512 there is no exact integer solution, so this PLL
-// runs fractional-N. The achieved frequency is reported by the fitter and will
-// be within tens of ppm of 28.636364 MHz -- a hundred ppm is one scanline in
-// 10,000 frames, and the real console's own crystal is no better. READ THE FIT
-// REPORT and put the actual number in the core's notes; do not assume 0 ppm.
-//
-// The audio clock is independent of that argument: it only has to be 12.288 MHz
-// for 48 kHz LRCK, and it is the same fractional-N PLL, so it lands within the
-// same order of accuracy (inaudible).
-// ---------------------------------------------------------------------------
 
 `timescale 1ns/10ps
 module mf_pll_gt_console (
-	output wire outclk_0,  // 28.636364 MHz console
-	output wire outclk_1,  // 12.288000 MHz audio mclk
-	input  wire refclk,    // clk_74a, 74.25 MHz
+	output wire outclk_0,
+	output wire outclk_1,
+	input  wire refclk,
 	input  wire rst,
 	output wire locked
 );
@@ -40,20 +12,17 @@ module mf_pll_gt_console (
 	altera_pll #(
 		.fractional_vco_multiplier("true"),
 		.reference_clock_frequency("74.25 MHz"),
-		.operation_mode("normal"),
+		.operation_mode("direct"),
 		.number_of_clocks(2),
 
-		// The console. 315/11 MHz: the NTSC colour subcarrier times eight.
 		.output_clock_frequency0("28.636364 MHz"),
 		.phase_shift0("0 ps"),
 		.duty_cycle0(50),
 
-		// Audio master: 12.288 / 256 = 48.000 kHz.
-		.output_clock_frequency1("12.272727 MHz"),
-		.phase_shift1("0 ps"),
+		.output_clock_frequency1("28.636364 MHz"),
+		.phase_shift1("8730 ps"),
 		.duty_cycle1(50),
 
-		// The IP wants the full clock list even when only two are used.
 		.output_clock_frequency2("0 MHz"),
 		.phase_shift2("0 ps"),
 		.duty_cycle2(50),

@@ -351,7 +351,7 @@ set_global_assignment -name ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION ON
 # ship.
 set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA
 set_global_assignment -name ADVANCED_PHYSICAL_SYNTHESIS ON
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED
+set_global_assignment -name OPTIMIZATION_TECHNIQUE Balanced
 set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4
 set_global_assignment -name ROUTER_EFFORT_MULTIPLIER 4
 
@@ -818,9 +818,6 @@ set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to bridge_spimosi
 
 # ---- APF framework --------------------------------------------------------
 set_global_assignment -name VERILOG_FILE apf_top.v
-set_global_assignment -name VERILOG_FILE common.v
-set_global_assignment -name VERILOG_FILE io_bridge_peripheral.v
-set_global_assignment -name VERILOG_FILE io_pad_controller.v
 set_global_assignment -name VERILOG_FILE mf_datatable.v
 set_global_assignment -name VERILOG_FILE mf_ddio_bidir_12.v
 set_global_assignment -name QIP_FILE mf_datatable.qip
@@ -828,38 +825,15 @@ set_global_assignment -name QIP_FILE mf_ddio_bidir_12.qip
 
 # ---- core_top: the APF wrapper --------------------------------------------
 set_global_assignment -name VERILOG_FILE core_top.v
-# The boot cartridge ($readmemh of bootcart.mem, resolved from this directory)
-set_global_assignment -name VERILOG_FILE bootcart_rom.v
 set_global_assignment -name SYSTEMVERILOG_FILE gametank.sv
-set_global_assignment -name SYSTEMVERILOG_FILE gt_video.sv
-set_global_assignment -name SYSTEMVERILOG_FILE gt_savestates.sv
-set_global_assignment -name SYSTEMVERILOG_FILE gt_save_slot.sv
-set_global_assignment -name SYSTEMVERILOG_FILE gt_save_file.sv
-set_global_assignment -name SYSTEMVERILOG_FILE gt_nvram.sv
-# The core's own .sav writer (target commands 0184/0188/0190/0192).
-set_global_assignment -name SYSTEMVERILOG_FILE save_state_controller.sv
-set_global_assignment -name SYSTEMVERILOG_FILE gt_state_buffer.sv
+set_global_assignment -name SYSTEMVERILOG_FILE gt_saves.sv
 set_global_assignment -name SYSTEMVERILOG_FILE gtvideo.sv
-set_global_assignment -name SYSTEMVERILOG_FILE palette.sv
-set_global_assignment -name SYSTEMVERILOG_FILE vram.sv
-set_global_assignment -name SYSTEMVERILOG_FILE frame_snapshot.sv
-set_global_assignment -name SYSTEMVERILOG_FILE mainbus.sv
-set_global_assignment -name SYSTEMVERILOG_FILE blitter.sv
-set_global_assignment -name SYSTEMVERILOG_FILE acp.sv
-# The output stage: DAC level -> the Pocket's I2S (four-pole filter, pause mute).
 set_global_assignment -name SYSTEMVERILOG_FILE gt_audio.sv
-set_global_assignment -name SYSTEMVERILOG_FILE pads.sv
 set_global_assignment -name SYSTEMVERILOG_FILE cart.sv
-set_global_assignment -name SYSTEMVERILOG_FILE savectl.sv
-set_global_assignment -name SYSTEMVERILOG_FILE mem_bus.sv
-set_global_assignment -name SYSTEMVERILOG_FILE gram.sv
-set_global_assignment -name SYSTEMVERILOG_FILE psram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE gt_mem.sv
 set_global_assignment -name VERILOG_FILE cpu_65c02.v
-set_global_assignment -name VERILOG_FILE alu_65c02.v
 set_global_assignment -name SYSTEMVERILOG_FILE via6522.v
 set_global_assignment -name VERILOG_FILE mf_pll_gt_console.v
-set_global_assignment -name VERILOG_FILE mf_pll_gt_video.v
-set_global_assignment -name VERILOG_FILE core_bridge_cmd.v
 
 # ---- clocks ---------------------------------------------------------------
 # Two PLLs, both hand-written in the shape of the framework's own IP, so
