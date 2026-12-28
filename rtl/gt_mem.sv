@@ -649,12 +649,12 @@ module psram #(
     output reg cram_clk = 0,
     output reg cram_adv_n = 1,
     output reg cram_cre = 0,
-    output reg cram_ce0_n = 1,
+    output wire cram_ce0_n,
     output reg cram_ce1_n = 1,
     output reg cram_oe_n = 1,
     output reg cram_we_n = 1,
-    output reg cram_ub_n = 1,
-    output reg cram_lb_n = 1
+    output wire cram_ub_n,
+    output wire cram_lb_n
 );
 
   localparam PERIOD = 1000.0 / CLOCK_SPEED;
@@ -736,7 +736,15 @@ module psram #(
   reg [7:0] state = STATE_NONE[7:0];
 
   reg data_out_en = 0;
+  reg dq_hold = 0;
   reg [15:0] cram_data;
+
+  (* dont_merge *) reg cram_ce0_n_r = 1;
+  (* dont_merge *) reg cram_ub_n_r = 1;
+  (* dont_merge *) reg cram_lb_n_r = 1;
+  assign cram_ce0_n = cram_ce0_n_r;
+  assign cram_ub_n  = cram_ub_n_r;
+  assign cram_lb_n  = cram_lb_n_r;
 
   reg [15:0] latched_data_in;
 
@@ -759,24 +767,27 @@ module psram #(
     case (state)
       STATE_NONE[7:0]: begin
         read_avail <= 0;
-        data_out_en <= 0;
+        if (dq_hold) begin
+          data_out_en <= 0;
+          dq_hold     <= 0;
+        end
 
-        cram_clk   <= 0;
-        cram_adv_n <= 1;
-        cram_cre   <= 0;
-        cram_ce0_n <= 1;
-        cram_ce1_n <= 1;
-        cram_oe_n  <= 1;
-        cram_we_n  <= 1;
-        cram_ub_n  <= 1;
-        cram_lb_n  <= 1;
+        cram_clk     <= 0;
+        cram_adv_n   <= 1;
+        cram_cre     <= 0;
+        cram_ce0_n_r <= 1;
+        cram_ce1_n   <= 1;
+        cram_oe_n    <= 1;
+        cram_we_n    <= 1;
+        cram_ub_n_r  <= 1;
+        cram_lb_n_r  <= 1;
 
         if (write_en) begin
 
           state <= WRITE_INITIAL_COUNT[7:0];
 
           if (bank_sel) cram_ce1_n <= 0;
-          else cram_ce0_n <= 0;
+          else cram_ce0_n_r <= 0;
 
           cram_a <= addr[21:16];
           cram_data <= addr[15:0];
@@ -784,27 +795,25 @@ module psram #(
 
           latched_data_in <= data_in;
 
-          cram_we_n <= 0;
-
           cram_adv_n <= 0;
 
-          if (write_high_byte) cram_ub_n <= 0;
-          if (write_low_byte) cram_lb_n <= 0;
+          if (write_high_byte) cram_ub_n_r <= 0;
+          if (write_low_byte) cram_lb_n_r <= 0;
 
           busy <= 1;
         end else if (read_en) begin
           state <= READ_INITIAL_COUNT[7:0];
 
           if (bank_sel) cram_ce1_n <= 0;
-          else cram_ce0_n <= 0;
+          else cram_ce0_n_r <= 0;
 
           cram_a <= addr[21:16];
           cram_data <= addr[15:0];
           data_out_en <= 1;
 
-          cram_adv_n <= 0;
-          cram_ub_n <= 0;
-          cram_lb_n <= 0;
+          cram_adv_n   <= 0;
+          cram_ub_n_r  <= 0;
+          cram_lb_n_r  <= 0;
 
           busy <= 1;
         end
@@ -813,6 +822,7 @@ module psram #(
       STATE_WRITE_ADV_END[7:0]: begin
 
         cram_adv_n <= 1;
+        cram_we_n  <= 0;
       end
       STATE_WRITE_ADDR_LATCH_END[7:0]: begin
 
@@ -826,7 +836,15 @@ module psram #(
       STATE_WRITE_DATA_END[7:0]: begin
         state <= STATE_NONE[7:0];
 
-        cram_we_n <= 1;
+        dq_hold <= 1;
+
+        cram_we_n    <= 1;
+        cram_ce0_n_r <= 1;
+        cram_ce1_n   <= 1;
+        cram_ub_n_r  <= 1;
+        cram_lb_n_r  <= 1;
+
+        busy <= 0;
       end
 
       STATE_READ_ADV_END[7:0]: begin
@@ -836,9 +854,10 @@ module psram #(
       STATE_READ_ADDR_LATCH_END[7:0]: begin
 
         data_out_en <= 0;
-        cram_oe_n   <= 0;
       end
       STATE_READ_DATA_ENABLE[7:0]: begin
+
+        cram_oe_n <= 0;
       end
       STATE_READ_DATA_RECEIVED[7:0]: begin
         state <= STATE_NONE[7:0];
@@ -846,11 +865,11 @@ module psram #(
         read_avail <= 1;
         data_out <= dq_in;
 
-        cram_ce0_n <= 1;
-        cram_ce1_n <= 1;
+        cram_ce0_n_r <= 1;
+        cram_ce1_n   <= 1;
 
-        cram_ub_n <= 1;
-        cram_lb_n <= 1;
+        cram_ub_n_r <= 1;
+        cram_lb_n_r <= 1;
 
         cram_oe_n <= 1;
 

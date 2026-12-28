@@ -1,22 +1,3 @@
-# --------------------------------------------------------------------------- #
-# GameTank -- Analogue Pocket core
-#
-# Derived from C:/Code/Wasm4/VexiiRiscv/ap_core.qsf, a Pocket core that builds
-# and runs on hardware.  Taken from it: the device, the pin/location
-# assignments, the bridge/framework settings.  Replaced: the source file list,
-# which was Wasm4's (VexiiRiscv, the PSRAM cart interface, a second CPU PLL,
-# the seed sweeps).
-#
-# The file list is at the END of this file, under "Source file list", so it is
-# the one place to edit when a source is added.
-#
-# The project lives in rtl/ (ap_core.qpf/.qsf sit next to the sources), so every
-# path in this file is relative to rtl/ -- that is why they read "core_top.v"
-# and not "rtl/core_top.v". Compile from rtl/:  quartus_sh --flow compile ap_core
-# --------------------------------------------------------------------------- #
-
-# -------------------------------------------------------------------------- #
-#
 # Copyright (C) 2019  Intel Corporation. All rights reserved.
 # Your use of Intel Corporation's design tools, logic functions 
 # and other software and tools, and any partner logic 
@@ -326,32 +307,12 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF
 set_global_assignment -name PHYSICAL_SYNTHESIS_ASYNCHRONOUS_SIGNAL_PIPELINING ON
-# early -- "Optimizations were skipped to reduce compilation time / Info
-# (170200): Optimizations that may affect the design's timing were skipped" --
-# and every build from the 256KB map on shipped with clk_74a SETUP SLACK
-# NEGATIVE (-0.95 ns / TNS -87 on the 09-19 12:13 build, -0.69 / -120 after the
-# v15 bus work) on the fetch-PC -> RAM Port B address cone. A marginally
-# failing setup path on the instruction-fetch address is exactly the
-# "silicon delivers the wrong word, sim is fine" class this project kept
-# chasing. Standard Fit runs the full timing-driven optimisation.
 set_global_assignment -name FITTER_EFFORT "AUTO FIT"
 set_global_assignment -name ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION ON
 
-# Enables Physical Synthesis to push performance limits
-#
-# THESE FOUR WERE TURNED DOWN TO MAKE THE BUILD FASTER, AND THAT IS THE TIMING
-# (2026-11-09). `PHYSICAL_SYNTHESIS_EFFORT` was FAST ("#was EXTRA"), and both
-# multipliers were 1 ("# BOTTEM 2 WERE 4.0"). Over the same window clk_74a's
-# setup slack went from +4.18 ns on a clean build, to -0.280 ns on 2026-11-02,
-# to -5.178 ns / TNS -530.6 on the 2026-11-09 13:10 fit -- while the design sat
-# at 38% of the ALMs, i.e. it is not out of room, it is being asked to stop
-# optimising. Back to the values the notes record for the build that closed
-# timing: EXTRA, 4, 4. A fit will take longer; that is the trade, and a
-# bitstream whose only negative setup path is the host clock is not one to
-# ship.
 set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA
 set_global_assignment -name ADVANCED_PHYSICAL_SYNTHESIS ON
-set_global_assignment -name OPTIMIZATION_TECHNIQUE Balanced
+set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED
 set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4
 set_global_assignment -name ROUTER_EFFORT_MULTIPLIER 4
 
@@ -779,42 +740,28 @@ set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to bridge_spimosi
 set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_id Top
 set_instance_assignment -name FAST_INPUT_REGISTER ON -to bridge_spimiso
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to bridge_spimosi
-# independent altera_pll (100 MHz, refclk clk_74a) rather than a re-tune of
-# mf_pllbase_0002's unused 133.12 MHz outputs -- altera_pll re-solves the whole
-# VCO, and the video PLL's realized frequency is a 60.000000 Hz frame contract.
-#
-# on the old netlist) was measured against the old file list and the old
-# single-fit number from here on.
-# and give back ~144 M10K blocks.  Both files are new netlist content, so this
-#     CURRENT one) at the 99.01 MHz CPU request, ranked on clk_cpu because the
-#     CPU has its own PLL now and clk_74a closing says nothing about it:
-#       1 -> 12.960 ns (77.2 MHz)     4 -> 13.508 (74.0)
-#       2 -> 12.582 ns (79.5 MHz)     5 -> 12.834 (77.9)
-#       3 -> 12.765 ns (78.3 MHz)     6 -> 13.703 (73.0)
-# list change invalidates this one too.  Re-sweep with
-
-# ---------------------------------------------------------------------------
-# EXPERIMENT SWITCH — the video capture clock's 90-degree phase (core_top.v).
-# Uncommenting the next line drives the platform's capture clock
-# (video_rgb_clock_90 -> apf_top's `isclk` -> the scaler's `scal_clk` pad) from
-# the 0-degree pixel-clock net instead of the PLL's 90-degree output: no second
-# clock, no phase.  The link is DDR, so a 0-degree capture edge lands on the
-# data transitions — this is expected to break the picture (see the WHY block
-# build can let the panel answer the question.  Default = OFF = the proven
-# hardware arrangement; if a build with it ever comes back clean, this is the
-# shape to keep and outclk_1 + phase_shift1 can be deleted for good.
-# set_global_assignment -name VERILOG_MACRO "VID_NO_CLOCK90"
-# ---------------------------------------------------------------------------
-
-
-
-
-# ===========================================================================
-# Source file list -- GameTank.
-#
-# Everything sits in the flat rtl/ directory; every path below is relative
-# to it, so the build runs from rtl/.
-# ===========================================================================
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_ce0_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_ub_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_lb_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_adv_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_oe_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_we_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_a[16]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_a[17]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_a[18]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_a[19]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_a[20]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram0_a[21]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_ce0_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_ub_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_lb_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_adv_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_oe_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_we_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_a[16]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_a[17]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_a[18]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to cram1_a[19]
 
 # ---- APF framework --------------------------------------------------------
 set_global_assignment -name VERILOG_FILE apf_top.v
@@ -822,8 +769,6 @@ set_global_assignment -name VERILOG_FILE mf_datatable.v
 set_global_assignment -name VERILOG_FILE mf_ddio_bidir_12.v
 set_global_assignment -name QIP_FILE mf_datatable.qip
 set_global_assignment -name QIP_FILE mf_ddio_bidir_12.qip
-
-# ---- core_top: the APF wrapper --------------------------------------------
 set_global_assignment -name VERILOG_FILE core_top.v
 set_global_assignment -name SYSTEMVERILOG_FILE gametank.sv
 set_global_assignment -name SYSTEMVERILOG_FILE gt_saves.sv
@@ -836,71 +781,16 @@ set_global_assignment -name SYSTEMVERILOG_FILE via6522.v
 set_global_assignment -name VERILOG_FILE mf_pll_gt_console.v
 
 # ---- clocks ---------------------------------------------------------------
-# Two PLLs, both hand-written in the shape of the framework's own IP, so
-# there is no .qip and nothing for the IP upgrader to regenerate:
-#
-#   mf_pll_gt_console.v  74.25 MHz -> 28.636364 MHz console, 12.288 MHz audio
-#   mf_pll_gt_video.v    74.25 MHz -> 2.25 MHz pixel, plus its 90-degree twin
-#
-# The console rate is the NTSC colour subcarrier x 8 (315/11 MHz), the rate
-# the real GameTank runs at, and 12.288 MHz / 256 is 48.000 kHz for the APF's
-# audio. The video rate is 150 x 250 x 60 Hz: an exact 33:1 division of
-# 74.25 MHz, so there is no fractional-N jitter on the DDR launch clock or on
-# the quarter-period phase shift. Read both back in the fit report's PLL
-# section.
-
-# ---- timing constraints ---------------------------------------------------
-# apf_constraints.sdc is Analogue's and says not to edit it: it already declares
-# clk_74a/clk_74b/bridge_spiclk and calls derive_pll_clocks. gt_constraints.sdc
-# is ours and holds only what the framework leaves out.
-#
-# ORDER IS PART OF THE CONSTRAINT. Quartus reads these in the order they appear
-# here, and gt_constraints.sdc's whole job is to group clocks that apf's file
-# creates -- so it has to be read second. In the 2026-10-24 fit it was listed
-# first, every get_clocks filter in it matched nothing, and Quartus ignored the
-# entire file (Warning 332049 at gt_constraints.sdc lines 98, 153, 154). With no
-# groups and no false paths, TimeQuest timed the console -> video synchronisers
-# as single-cycle transfers and reported -25.9 ns on a 673 ns clock.
 set_global_assignment -name SDC_FILE apf_constraints.sdc
 set_global_assignment -name SDC_FILE gt_constraints.sdc
 
 # ---- save states ----------------------------------------------------------
-#
-# The whole stack, in the fit and in every simulation, from three files that do
-# not exist upstream:
-#
-#   gt_savestates.sv          what a state IS and the order its regions are
-#                             walked in: CPU and ACP state, the window
-#                             registers, 32 KB of RAM, 4 KB of audio RAM,
-#                             the framebuffer and the 6522.
-#   save_state_controller.sv  the APF end: the 0x40000000 buffer the OS reads
-#                             and writes, and the command handshake.
-#   gt_state_buffer.sv        ONE 64-bit buffer for both directions (2026-10-24):
-#                             the save drain and the load stage share it, with
-#                             the host's port on clk_74a and the engine's on
-#                             clk_core. As two arrays they were 135 M10K blocks
-#                             and the core needed 351 against the device's 308.
-#                             The whole state lands in it at the engine's own
-#                             rate, so the machine is handed back while the
-#                             host is still reading its 69,688 bytes out.
-#
-# This core carries its own save-state engine instead of the MiSTer
-# framework's (savestates.vhd, statemanager.vhd, savestate_ui.sv): that one
-# is written around a fixed six-region memory map with an SDRAM arbiter, and
-# it brings MiSTer's keyboard slot shortcuts and its rewind ring buffer. On
-# the Pocket the OS owns the slots and the file, and it asks the core for
-# exactly one state at a time (commands 0x00A0/0x00A4).
-
+set_global_assignment -name SYSTEMVERILOG_FILE gt_savestates.sv
+set_global_assignment -name SYSTEMVERILOG_FILE save_state_controller.sv
+set_global_assignment -name SYSTEMVERILOG_FILE gt_state_buffer.sv
 
 set_global_assignment -name EDA_SIMULATION_TOOL "<None>"
-set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS OFF
-set_global_assignment -name OPTIMIZATION_MODE "BALANCED"
+set_global_assignment -name TIMING_ANALYZER_MULTICORNER_ANALYSIS OFF
+set_global_assignment -name OPTIMIZATION_MODE BALANCED
 set_global_assignment -name OPTIMIZE_IOC_REGISTER_PLACEMENT_FOR_TIMING OFF
-# DETAILED PATHS, NOT JUST THE SUMMARY (2026-11-09).
-#
-# `ap_core.sta.rpt` used to hold the four-line clock table and nothing else, so
-# a failing `clk_74a` was a number with no cone behind it: "-5.178 ns" and no
-# way to say which path. With this on, the fit writes the worst setup paths
-# (from node, to node, per-stage delay) into the report, and a residual miss
-# can be fixed at the logic that causes it instead of by guessing.
-set_global_assignment -name TIMEQUEST_DO_REPORT_TIMING ON
+set_global_assignment -name TIMING_ANALYZER_DO_REPORT_TIMING ON
